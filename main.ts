@@ -9,8 +9,21 @@
 // Everything here is Node's standard library plus the vendored dossier
 // builder; there is no build step and no network access at package time.
 
-import { cpSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+  chmodSync,
+  cpSync,
+  mkdirSync,
+  readdirSync,
+  statSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// Anchor every bundled asset to this file's own folder. The runner starts
+// us from an unrelated working directory, so a bare relative path would
+// look for the game in the wrong place and the whole package step fails.
+const repoDir = dirname(fileURLToPath(import.meta.url));
 import {
   buildDossier,
   DossierError,
@@ -28,6 +41,22 @@ const caps: DossierCaps = {
   game_path_max_bytes: 1000,
 };
 
+// The staged sources may arrive read-only, and a plain recursive copy
+// carries those locked modes into the output tree. Walk what we just
+// copied and reopen it: folders become traversable and writable again,
+// files become ordinary readable documents for whoever collects them.
+function relaxModes(root: string): void {
+  const info = statSync(root);
+  if (!info.isDirectory()) {
+    chmodSync(root, 0o644);
+    return;
+  }
+  chmodSync(root, 0o755);
+  for (const name of readdirSync(root)) {
+    relaxModes(join(root, name));
+  }
+}
+
 function main(): void {
   // The runner tells us where artifacts belong; /output is the convention
   // when it does not, and local runs can point MAKEFUN_OUTPUT_DIR anywhere.
@@ -36,8 +65,12 @@ function main(): void {
 
   // Stage the playable game and its screenshots side by side so relative
   // references inside the dossier resolve against the output root.
-  cpSync('game', join(out, 'game'), { recursive: true });
-  cpSync('screenshots', join(out, 'screenshots'), { recursive: true });
+  cpSync(join(repoDir, 'game'), join(out, 'game'), { recursive: true });
+  cpSync(join(repoDir, 'screenshots'), join(out, 'screenshots'), {
+    recursive: true,
+  });
+  relaxModes(join(out, 'game'));
+  relaxModes(join(out, 'screenshots'));
 
   try {
     const dossier = buildDossier(out, caps);
